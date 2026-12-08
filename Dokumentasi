@@ -1,0 +1,173 @@
+classDiagram
+    class Book {
+        +int id
+        +str title
+        +str author
+        +str description
+        +str genre
+        +int year
+        +str cover_url
+        +to_dict() dict
+    }
+    class GenreCount {
+        +str name
+        +int count
+    }
+    class ScoredBook {
+        +Book book
+        +float score
+        +str reason
+    }
+    class BookRepository {
+        -DataFrame df
+        +load(csv_path) None
+        +get_all() list~Book~
+        +get_by_id(book_id) Book
+        +get_genres() list~GenreCount~
+        +filter_by_genres(genres) list~Book~
+    }
+    class TextPreprocessor {
+        -set stopwords
+        -Stemmer stemmer
+        +clean(text) str
+        +build_document(book) str
+    }
+    class RecommenderEngine {
+        -TfidfVectorizer vectorizer
+        -matrix tfidf_matrix
+        -matrix similarity_matrix
+        +fit(books) None
+        +similar_to(book_id, k) list~ScoredBook~
+        +search(query, k, genre) list~ScoredBook~
+        +recommend_for_genres(genres, k) list~ScoredBook~
+        +recommend_personalized(genres, liked_ids, k) list~ScoredBook~
+    }
+    class RecommendationService {
+        -BookRepository repo
+        -RecommenderEngine engine
+        +init_app() None
+        +get_genres() list~GenreCount~
+        +get_book(book_id) Book
+        +similar(book_id, k) list~ScoredBook~
+        +search(query, k, genre) list~ScoredBook~
+        +recommend(genres, liked_ids, k) list~ScoredBook~
+    }
+    class ApiController {
+        +genres()
+        +books()
+        +book_detail(book_id)
+        +similar(book_id)
+        +search()
+        +recommend()
+        +recommend_personalized()
+    }
+    class PageController {
+        +onboarding()
+        +index()
+        +search_page()
+        +detail_page(book_id)
+    }
+    class PreferenceStore {
+        <<JavaScript localStorage>>
+        +getGenres() list
+        +setGenres(genres) None
+        +addLiked(bookId) None
+        +addViewed(bookId) None
+        +hasOnboarded() bool
+    }
+    BookRepository "1" o-- "*" Book
+    BookRepository ..> GenreCount
+    RecommenderEngine ..> TextPreprocessor : memakai
+    RecommenderEngine ..> ScoredBook : menghasilkan
+    ScoredBook "1" --> "1" Book
+    RecommendationService --> BookRepository
+    RecommendationService --> RecommenderEngine
+    ApiController --> RecommendationService
+    PageController --> RecommendationService
+    PreferenceStore ..> ApiController : fetch
+
+
+    Dokumen teks per buku: title + author + (genre diulang 3 kali) + description. Pengulangan genre menaikkan bobotnya karena hanya satu kata genre per buku. Tahun terbit tidak masuk TF-IDF; dipakai untuk tampilan dan pemecah seri.
+
+Pra-pemrosesan: huruf kecil, hapus tanda baca dan angka, hapus stopwords Indonesia, stemming Sastrawi (jika terpasang). Perlakuan yang sama untuk query pencarian.
+
+Model: TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True), dihitung sekali pada fit(). Matriks cosine antar buku dihitung penuh (sekitar 100 x 100).
+
+Buku serupa: skor = 0.8 * cosine_teks + 0.2 * (1 jika genre sama, selain itu 0). Buku itu sendiri dikeluarkan.
+
+Pencarian: query diubah ke vektor TF-IDF dengan vectorizer yang sama, hitung cosine ke semua buku, opsional filter genre, buang skor di bawah 0.05. Jika tidak ada hasil, kembalikan daftar kosong dengan pesan jelas.
+
+Pengguna baru (cold start): karena tidak ada rating, tidak ada sinyal “kualitas”. Gantinya:
+
+Kandidat: buku dengan genre terpilih.
+Skor = cosine terhadap centroid (rata-rata vektor TF-IDF) buku-buku genre terpilih, jadi buku yang paling “khas” genre itu tampil lebih dulu. Seri dipecah dengan tahun terbit terbaru.
+Jika kandidat kurang dari k, isi sisanya dengan buku di luar genre terpilih yang paling mirip dengan centroid tadi, dengan reason berbeda (“Mirip dengan genre pilihanmu”).
+
+Personalisasi: jika ada liked_ids, vektor profil = rata-rata vektor buku-buku tersebut. Skor akhir = 0.7 * cosine(profil, buku) + 0.3 * skor_genre_terpilih_ternormalisasi. Buku yang sudah disukai dikeluarkan. Jika liked_ids kosong, pakai cold start.
+
+Field reason: setiap hasil membawa alasan singkat untuk ditampilkan di UI, misalnya “Genre Sejarah” atau “Mirip dengan Cerita X”.
+
+Parameter di config.py: GENRE_REPEAT=3, TEXT_WEIGHT=0.8, GENRE_WEIGHT=0.2, SEARCH_MIN_SCORE=0.05, PROFILE_WEIGHT=0.7, GENRE_PREF_WEIGHT=0.3, DEFAULT_K=10, SIMILAR_K=5. Ini titik awal dan perlu disetel setelah melihat hasil nyata.
+
+6. Spesifikasi API
+
+Semua respons JSON. Kesalahan: {"error": "pesan"} dengan kode 400 (parameter tidak valid) atau 404 (id tidak ada).
+
+Method	Path	Parameter	Keterangan
+GET	/api/genres		Genre unik beserta jumlah buku
+GET	/api/books	genre, page, per_page	Daftar buku, bisa difilter
+GET	/api/books/<id>		Detail buku
+GET	/api/similar/<id>	k (default 5)	Buku serupa
+GET	/api/search	q (wajib), k, genre	Pencarian kata kunci/selera
+GET	/api/recommend	genres (dipisah koma), k	Rekomendasi dari genre
+POST	/api/recommend/personalized	body: genres, liked_ids, k	Rekomendasi gabungan
+
+Contoh respons /api/search:
+
+{
+  "query": "kisah kerajaan",
+  "results": [
+    {
+      "book": {"id": 12, "title": "...", "author": "...", "genre": "Sejarah", "year": 2015, "description": "..."},
+      "score": 0.41,
+      "reason": "Cocok dengan kata kunci"
+    }
+  ]
+}
+7. Halaman
+Onboarding (/welcome): chip genre multi-pilih dan tombol “Mulai”; tampil hanya jika localStorage belum berisi genre.
+Beranda (/): kotak pencarian, bagian “Untukmu”, tombol ubah genre, filter genre.
+Hasil pencarian (/search?q=): kartu buku dengan alasan.
+Detail (/book/<id>): judul, penulis, genre, tahun terbit, sinopsis lengkap, tombol “Suka”, dan 5 buku serupa.
+
+Kartu buku: judul, penulis, genre, tahun, potongan sinopsis, alasan, dan placeholder gambar sampul untuk masa depan. Tampilan responsif untuk ponsel dan desktop.
+
+8. Pengujian dan kriteria penerimaan
+
+Tes pytest:
+
+similar_to tidak mengembalikan buku itu sendiri, jumlah sesuai k, skor di rentang 0 sampai 1 dan terurut menurun.
+search dengan query kosong menghasilkan 400; query tidak relevan menghasilkan daftar kosong; judul buku menempatkan buku itu di peringkat teratas.
+recommend_for_genres hanya berisi genre terpilih bila jumlahnya cukup; bila kurang dari k, sisanya terisi dengan alasan berbeda.
+Endpoint: kode status benar, struktur JSON sesuai, id tidak ada menghasilkan 404.
+Pemuatan data: semua baris terbaca dan tidak ada nilai kosong pada kolom wajib.
+
+Kriteria penerimaan:
+
+python app.py langsung menjalankan website.
+Pengguna baru diarahkan ke onboarding; pengguna lama langsung ke beranda.
+Pencarian “kisah kerajaan dan perjuangan” memberi hasil yang masuk akal (cek manual beberapa contoh).
+Halaman detail menampilkan 5 buku serupa yang relevan.
+Semua tes lulus dan README lengkap.
+9. Milestone untuk agent
+Data: inspeksi CSV, Book, BookRepository, tes pemuatan.
+Inti rekomendasi: TextPreprocessor, RecommenderEngine, tes; cetak hasil untuk 5 buku dan 5 query agar bisa dinilai manual.
+API: service dan semua endpoint, tes API.
+Frontend: halaman, PreferenceStore, pemanggilan API.
+Personalisasi: recommend_personalized, tombol Suka.
+Penyelesaian: README, pembersihan kode, ringkasan asumsi.
+10. Di luar cakupan (nanti)
+
+Login, deployment online, dan gambar sampul. Titik perluasannya: PreferenceStore bisa diganti penyimpanan server, konfigurasi lewat environment variable, dan field cover_url pada Book.
+
+Satu hal untuk dicek sebelum dilempar ke agent: karena rekomendasi cold start sekarang bergantung pada kemiripan teks (bukan rating), kualitas description jadi sangat penting. Kalau ada genre dengan jumlah buku sangat sedikit (1-3), hasil onboarding untuk genre itu akan mengandalkan cadangan. Kalau kamu tahu ada genre seperti itu, beri tahu saya dan kita
